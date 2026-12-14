@@ -1,0 +1,436 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>りんご色チェッカー</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body { margin:0; font-family:-apple-system,"Hiragino Sans",sans-serif; background:#1a1a1a; color:#eee; }
+  header { display:flex; background:#222; }
+  header button { flex:1; padding:14px; font-size:17px; background:none; border:none; color:#aaa; border-bottom:3px solid transparent; }
+  header button.active { color:#fff; border-bottom-color:#e33; }
+  .page { display:none; padding:10px; }
+  .page.active { display:block; }
+  #stage { position:relative; width:100%; background:#000; touch-action:none; }
+  #stage canvas { width:100%; display:block; }
+  #video { width:100%; display:none; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin:10px 0; }
+  button.act { padding:12px 16px; font-size:16px; border:none; border-radius:10px; background:#e33; color:#fff; }
+  button.sub { padding:12px 16px; font-size:16px; border:1px solid #555; border-radius:10px; background:#2c2c2c; color:#eee; }
+  label { font-size:15px; }
+  input[type=number] { width:56px; font-size:17px; padding:8px; border-radius:8px; border:1px solid #555; background:#2c2c2c; color:#fff; text-align:center; }
+  input[type=range] { flex:1; min-width:120px; }
+  select { font-size:16px; padding:10px; border-radius:8px; background:#2c2c2c; color:#fff; border:1px solid #555; }
+  #summary { font-size:17px; line-height:1.7; background:#242424; border-radius:10px; padding:12px; }
+  .flag { color:#ff5; font-weight:bold; }
+  .cls { border:1px solid #444; border-radius:10px; padding:10px; margin:10px 0; }
+  .cls h3 { margin:0 0 8px; font-size:17px; }
+  .swatches { display:flex; gap:8px; flex-wrap:wrap; }
+  .sw { width:52px; height:52px; border-radius:10px; border:2px solid #666; position:relative; }
+  .sw span { position:absolute; top:-9px; right:-9px; background:#000; color:#fff; border:1px solid #888;
+             border-radius:50%; width:22px; height:22px; font-size:14px; text-align:center; line-height:20px; }
+  .hint { color:#bbb; font-size:14px; line-height:1.6; }
+  #sampleStage { position:relative; width:100%; background:#000; touch-action:none; }
+  #sampleStage canvas { width:100%; display:block; }
+</style>
+</head>
+<body>
+<header>
+  <button id="tabJudge" class="active">判定</button>
+  <button id="tabSettings">設定（基準色）</button>
+</header>
+
+<!-- 判定ページ -->
+<div id="pageJudge" class="page active">
+  <div id="stage">
+    <video id="video" autoplay playsinline></video>
+    <canvas id="view"></canvas>
+  </div>
+  <div class="row">
+    <button class="act" id="btnCamera">カメラ</button>
+    <button class="act" id="btnCapture" style="display:none">撮影</button>
+    <label class="sub" style="padding:12px 16px;border-radius:10px;border:1px solid #555;background:#2c2c2c">
+      写真を選ぶ<input type="file" id="fileInput" accept="image/*" style="display:none">
+    </label>
+  </div>
+  <div class="row">
+    <label>縦 <input type="number" id="rows" value="4" min="1" max="10"></label>
+    <label>横 <input type="number" id="cols" value="4" min="1" max="10"></label>
+    <label>円の大きさ</label>
+    <input type="range" id="radiusScale" min="50" max="130" value="88">
+  </div>
+  <div class="row">
+    <label>判定方式</label>
+    <select id="mode">
+      <option value="both">基準＋バランス</option>
+      <option value="base">基準のみ</option>
+      <option value="balance">バランスのみ</option>
+    </select>
+    <button class="sub" id="btnTrayBase">この段を基準にする</button>
+    <button class="sub" id="btnTrayBaseClear" style="display:none">段の基準を解除</button>
+  </div>
+  <div class="row">
+    <label>バランス許容 ΔE <span id="balVal">12</span></label>
+    <input type="range" id="balThresh" min="4" max="30" value="12">
+  </div>
+  <p class="hint">四隅の丸を引っぱって、緩衝材の四隅に合わせてください。各りんごの中心も引っぱってずらせます。太い黄色の枠が「弾く」候補です。</p>
+  <div id="summary">写真を撮るか選んでください。</div>
+</div>
+
+<!-- 設定ページ -->
+<div id="pageSettings" class="page">
+  <p class="hint">実際の運用環境（同じ照明・同じ場所）で撮った写真から、「これは贈答用」という実物の色を拾って基準にできます。写真を読み込んで、りんごをタップし、分類を選んで追加してください。基準はこの端末に保存されます。</p>
+  <div id="sampleStage"><canvas id="sampleView"></canvas></div>
+  <div class="row">
+    <label class="sub" style="padding:12px 16px;border-radius:10px;border:1px solid #555;background:#2c2c2c">
+      校正用の写真<input type="file" id="sampleFile" accept="image/*" style="display:none">
+    </label>
+    <div id="pickedSwatch" style="width:52px;height:52px;border-radius:10px;border:2px solid #666;background:#333"></div>
+    <select id="pickedClass"></select>
+    <button class="act" id="btnAddRef">この色を追加</button>
+  </div>
+  <div id="refList"></div>
+  <div class="row">
+    <button class="sub" id="btnResetRef">基準を初期値に戻す</button>
+  </div>
+</div>
+
+<script>
+"use strict";
+// ---------- 色変換 ----------
+function rgbToLab(r,g,b){
+  const f=v=>{v/=255;return v>0.04045?Math.pow((v+0.055)/1.055,2.4):v/12.92;};
+  r=f(r);g=f(g);b=f(b);
+  let x=(r*0.4124+g*0.3576+b*0.1805)/0.95047;
+  let y=(r*0.2126+g*0.7152+b*0.0722)/1.0;
+  let z=(r*0.0193+g*0.1192+b*0.9505)/1.08883;
+  const t=v=>v>0.008856?Math.cbrt(v):7.787*v+16/116;
+  x=t(x);y=t(y);z=t(z);
+  return [116*y-16,500*(x-y),200*(y-z)];
+}
+function deltaE(l1,l2){return Math.hypot(l1[0]-l2[0],l1[1]-l2[1],l1[2]-l2[2]);}
+
+// ---------- 分類と基準色 ----------
+const CLASSES=[
+  {id:"gift",   name:"贈答用",   color:"#2e7d32"},
+  {id:"second", name:"二番手",   color:"#f9a825"},
+  {id:"ao",     name:"青み",     color:"#7cb342"},
+  {id:"dark",   name:"黒すぎる", color:"#616161"},
+  {id:"purple", name:"紫すぎる", color:"#8e24aa"},
+];
+const DEFAULT_REFS={
+  gift:[[185,45,45],[175,38,42]],
+  second:[[200,95,70],[195,85,62]],
+  ao:[[205,150,80],[198,142,72]],
+  dark:[[110,30,35],[100,26,32]],
+  purple:[[130,35,70],[122,32,66]],
+};
+let refs=loadRefs();
+function loadRefs(){
+  try{const s=localStorage.getItem("ringoRefs");if(s)return JSON.parse(s);}catch(e){}
+  return JSON.parse(JSON.stringify(DEFAULT_REFS));
+}
+function saveRefs(){try{localStorage.setItem("ringoRefs",JSON.stringify(refs));}catch(e){}}
+
+function classify(lab){
+  let best=null;
+  for(const c of CLASSES){
+    for(const rgb of (refs[c.id]||[])){
+      const d=deltaE(lab,rgbToLab(rgb[0],rgb[1],rgb[2]));
+      if(!best||d<best.d)best={cls:c,d};
+    }
+  }
+  return best;
+}
+
+// ---------- 状態 ----------
+const view=document.getElementById("view"), vctx=view.getContext("2d");
+const video=document.getElementById("video");
+let img=null;               // 判定用画像 (HTMLImageElement or canvas)
+let corners=null;           // [[x,y]x4] 左上,右上,右下,左下 (画像座標, 0-1)
+let offsets={};             // "r,c" -> [dx,dy] 画像座標比
+let trayBaseLab=null;       // この段を基準にする場合のLab
+let results=[];
+
+function defaultCorners(){return [[0.06,0.06],[0.94,0.06],[0.94,0.94],[0.06,0.94]];}
+
+function gridPoint(r,c,rows,cols){
+  const u=cols===1?0.5:c/(cols-1), v=rows===1?0.5:r/(rows-1);
+  const [tl,tr,br,bl]=corners;
+  const top=[tl[0]+(tr[0]-tl[0])*u, tl[1]+(tr[1]-tl[1])*u];
+  const bot=[bl[0]+(br[0]-bl[0])*u, bl[1]+(br[1]-bl[1])*u];
+  let p=[top[0]+(bot[0]-top[0])*v, top[1]+(bot[1]-top[1])*v];
+  const off=offsets[r+","+c];
+  if(off){p=[p[0]+off[0],p[1]+off[1]];}
+  return p;
+}
+
+// 円の中の代表色（ハイライト・影・茎・背景を除いた中央値）
+function sampleCircle(data,W,H,cx,cy,radius){
+  const rs=[],gs=[],bs=[];
+  const step=Math.max(1,Math.floor(radius/28));
+  for(let y=Math.max(0,cy-radius);y<Math.min(H,cy+radius);y+=step){
+    for(let x=Math.max(0,cx-radius);x<Math.min(W,cx+radius);x+=step){
+      if((x-cx)*(x-cx)+(y-cy)*(y-cy)>radius*radius)continue;
+      const i=(y*W+x)*4, R=data[i],G=data[i+1],B=data[i+2];
+      const mx=Math.max(R,G,B), mn=Math.min(R,G,B);
+      if(mx<45)continue;                    // 影・茎
+      if(mx>195&&mx-mn<28)continue;         // ハイライト
+      if(G>R+8)continue;                    // 緑の緩衝材など背景
+      rs.push(R);gs.push(G);bs.push(B);
+    }
+  }
+  if(rs.length<20)return null;
+  const med=a=>{a.sort((p,q)=>p-q);return a[Math.floor(a.length/2)];};
+  return [med(rs),med(gs),med(bs)];
+}
+
+function analyze(){
+  results=[];
+  if(!img)return;
+  const W=img.width,H=img.height;
+  const off=document.createElement("canvas");off.width=W;off.height=H;
+  const octx=off.getContext("2d");octx.drawImage(img,0,0);
+  const data=octx.getImageData(0,0,W,H).data;
+  const rows=+document.getElementById("rows").value;
+  const cols=+document.getElementById("cols").value;
+  const scale=+document.getElementById("radiusScale").value/100;
+  // 隣との距離から半径を決める
+  let spacing=0.2;
+  if(cols>1){const a=gridPoint(0,0,rows,cols),b=gridPoint(0,1,rows,cols);
+    spacing=Math.hypot((b[0]-a[0])*W,(b[1]-a[1])*H)/W;}
+  if(rows>1){const a=gridPoint(0,0,rows,cols),b=gridPoint(1,0,rows,cols);
+    spacing=Math.min(spacing,Math.hypot((b[0]-a[0])*W,(b[1]-a[1])*H)/W);}
+  const radius=spacing*W*0.5*scale;
+  const labs=[];
+  for(let r=0;r<rows;r++)for(let c=0;c<cols;c++){
+    const p=gridPoint(r,c,rows,cols);
+    const cx=p[0]*W, cy=p[1]*H;
+    const rgb=sampleCircle(data,W,H,Math.round(cx),Math.round(cy),Math.round(radius));
+    const lab=rgb?rgbToLab(rgb[0],rgb[1],rgb[2]):null;
+    if(lab)labs.push(lab);
+    results.push({r,c,cx,cy,radius,rgb,lab});
+  }
+  // 段の中央値（バランス基準）
+  let medianLab=null;
+  if(labs.length){
+    const med=i=>{const a=labs.map(l=>l[i]).sort((p,q)=>p-q);return a[Math.floor(a.length/2)];};
+    medianLab=[med(0),med(1),med(2)];
+  }
+  const mode=document.getElementById("mode").value;
+  const balThresh=+document.getElementById("balThresh").value;
+  for(const res of results){
+    if(!res.lab){res.label="判定不可";res.flag=false;continue;}
+    const base=trayBaseLab?{cls:CLASSES[0],d:deltaE(res.lab,trayBaseLab)}:classify(res.lab);
+    res.cls=base.cls;res.baseD=base.d;
+    res.balD=medianLab?deltaE(res.lab,medianLab):0;
+    const baseBad=trayBaseLab?(base.d>balThresh):(base.cls.id!=="gift");
+    const balBad=res.balD>balThresh;
+    res.flag=(mode==="base")?baseBad:(mode==="balance")?balBad:(baseBad||balBad);
+    res.label=trayBaseLab?(baseBad?"段の基準から外れ":"段の基準内"):base.cls.name;
+  }
+  draw();summarize();
+}
+
+function draw(){
+  if(!img)return;
+  view.width=img.width;view.height=img.height;
+  vctx.drawImage(img,0,0);
+  const lw=Math.max(2,img.width/220);
+  for(const res of results){
+    vctx.beginPath();vctx.arc(res.cx,res.cy,res.radius,0,Math.PI*2);
+    vctx.lineWidth=res.flag?lw*3:lw;
+    vctx.strokeStyle=res.flag?"#ffeb3b":(res.cls?res.cls.color:"#888");
+    vctx.stroke();
+    const fs=Math.max(13,img.width/34);
+    vctx.font=`bold ${fs}px sans-serif`;vctx.textAlign="center";
+    vctx.lineWidth=4;vctx.strokeStyle="rgba(0,0,0,.75)";
+    const txt=res.label||"";
+    vctx.strokeText(txt,res.cx,res.cy+res.radius+fs*0.9);
+    vctx.fillStyle=res.flag?"#ffeb3b":"#fff";
+    vctx.fillText(txt,res.cx,res.cy+res.radius+fs*0.9);
+  }
+  // 四隅ハンドル
+  for(const [x,y] of corners){
+    vctx.beginPath();vctx.arc(x*img.width,y*img.height,Math.max(12,img.width/45),0,Math.PI*2);
+    vctx.fillStyle="rgba(255,255,255,.85)";vctx.fill();
+    vctx.lineWidth=lw;vctx.strokeStyle="#e33";vctx.stroke();
+  }
+}
+
+function summarize(){
+  const el=document.getElementById("summary");
+  if(!results.length){el.textContent="写真を撮るか選んでください。";return;}
+  const counts={};let flagged=[];
+  for(const res of results){
+    counts[res.label]=(counts[res.label]||0)+1;
+    if(res.flag)flagged.push(`${res.r+1}段目・左から${res.c+1}個目（${res.label}）`);
+  }
+  let html=Object.entries(counts).map(([k,v])=>`${k}: ${v}個`).join("　")+"<br>";
+  if(trayBaseLab)html+="※この段を基準に判定中<br>";
+  html+=flagged.length?`<span class="flag">弾く候補 ${flagged.length}個:</span><br>`+flagged.join("<br>")
+                       :"弾く候補はありません。段としてまとまっています。";
+  el.innerHTML=html;
+}
+
+// ---------- 画像の読み込み ----------
+function setImage(source){
+  img=source;corners=defaultCorners();offsets={};trayBaseLab=null;
+  document.getElementById("btnTrayBaseClear").style.display="none";
+  video.style.display="none";view.style.display="block";
+  document.getElementById("btnCapture").style.display="none";
+  analyze();
+}
+function loadFile(file,cb){
+  const url=URL.createObjectURL(file);const im=new Image();
+  im.onload=()=>{ // 大きすぎる写真は縮小（処理速度のため）
+    const max=1400;let w=im.naturalWidth,h=im.naturalHeight;
+    if(Math.max(w,h)>max){const s=max/Math.max(w,h);w=Math.round(w*s);h=Math.round(h*s);}
+    const c=document.createElement("canvas");c.width=w;c.height=h;
+    c.getContext("2d").drawImage(im,0,0,w,h);URL.revokeObjectURL(url);cb(c);
+  };
+  im.src=url;
+}
+document.getElementById("fileInput").addEventListener("change",e=>{
+  if(e.target.files[0])loadFile(e.target.files[0],setImage);
+});
+
+// カメラ
+let stream=null;
+document.getElementById("btnCamera").addEventListener("click",async()=>{
+  try{
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:"environment",width:{ideal:1920},height:{ideal:1440}}});
+    video.srcObject=stream;video.style.display="block";view.style.display="none";
+    document.getElementById("btnCapture").style.display="";
+  }catch(err){alert("カメラを起動できませんでした。写真を選ぶ方を使ってください。");}
+});
+document.getElementById("btnCapture").addEventListener("click",()=>{
+  const c=document.createElement("canvas");
+  c.width=video.videoWidth;c.height=video.videoHeight;
+  c.getContext("2d").drawImage(video,0,0);
+  if(stream)stream.getTracks().forEach(t=>t.stop());
+  loadFileCanvas(c);
+});
+function loadFileCanvas(c){
+  const max=1400;let w=c.width,h=c.height;
+  if(Math.max(w,h)>max){const s=max/Math.max(w,h);
+    const c2=document.createElement("canvas");c2.width=Math.round(w*s);c2.height=Math.round(h*s);
+    c2.getContext("2d").drawImage(c,0,0,c2.width,c2.height);setImage(c2);return;}
+  setImage(c);
+}
+
+// ---------- ドラッグ（四隅・中心） ----------
+let drag=null;
+function stagePos(e){
+  const rect=view.getBoundingClientRect();
+  const t=e.touches?e.touches[0]:e;
+  return [(t.clientX-rect.left)/rect.width,(t.clientY-rect.top)/rect.height];
+}
+view.addEventListener("pointerdown",e=>{
+  if(!img)return;
+  const [x,y]=stagePos(e);
+  let best=null,bd=0.09;
+  corners.forEach((p,i)=>{const d=Math.hypot(p[0]-x,p[1]-y);if(d<bd){bd=d;best={type:"corner",i};}});
+  if(!best){
+    const rows=+document.getElementById("rows").value,cols=+document.getElementById("cols").value;
+    for(let r=0;r<rows;r++)for(let c=0;c<cols;c++){
+      const p=gridPoint(r,c,rows,cols);const d=Math.hypot(p[0]-x,p[1]-y);
+      if(d<bd){bd=d;best={type:"center",r,c};}
+    }
+  }
+  drag=best;view.setPointerCapture(e.pointerId);
+});
+view.addEventListener("pointermove",e=>{
+  if(!drag||!img)return;
+  const [x,y]=stagePos(e);
+  if(drag.type==="corner"){corners[drag.i]=[x,y];}
+  else{
+    const rows=+document.getElementById("rows").value,cols=+document.getElementById("cols").value;
+    const saved=offsets[drag.r+","+drag.c];delete offsets[drag.r+","+drag.c];
+    const base=gridPoint(drag.r,drag.c,rows,cols);
+    offsets[drag.r+","+drag.c]=[x-base[0],y-base[1]];
+  }
+  analyze();
+});
+view.addEventListener("pointerup",()=>drag=null);
+
+// ---------- 操作系 ----------
+for(const id of ["rows","cols","radiusScale","mode","balThresh"]){
+  document.getElementById(id).addEventListener("input",()=>{
+    document.getElementById("balVal").textContent=document.getElementById("balThresh").value;
+    analyze();
+  });
+}
+document.getElementById("btnTrayBase").addEventListener("click",()=>{
+  const labs=results.filter(r=>r.lab).map(r=>r.lab);
+  if(!labs.length)return;
+  const med=i=>{const a=labs.map(l=>l[i]).sort((p,q)=>p-q);return a[Math.floor(a.length/2)];};
+  trayBaseLab=[med(0),med(1),med(2)];
+  document.getElementById("btnTrayBaseClear").style.display="";
+  analyze();
+});
+document.getElementById("btnTrayBaseClear").addEventListener("click",()=>{
+  trayBaseLab=null;document.getElementById("btnTrayBaseClear").style.display="none";analyze();
+});
+
+// ---------- タブ ----------
+const tabJudge=document.getElementById("tabJudge"),tabSettings=document.getElementById("tabSettings");
+tabJudge.onclick=()=>{tabJudge.classList.add("active");tabSettings.classList.remove("active");
+  document.getElementById("pageJudge").classList.add("active");
+  document.getElementById("pageSettings").classList.remove("active");};
+tabSettings.onclick=()=>{tabSettings.classList.add("active");tabJudge.classList.remove("active");
+  document.getElementById("pageSettings").classList.add("active");
+  document.getElementById("pageJudge").classList.remove("active");renderRefs();};
+
+// ---------- 設定（校正） ----------
+const sampleView=document.getElementById("sampleView"),sctx=sampleView.getContext("2d");
+let sampleImg=null,pickedRgb=null;
+const pickedClass=document.getElementById("pickedClass");
+for(const c of CLASSES){const o=document.createElement("option");o.value=c.id;o.textContent=c.name;pickedClass.appendChild(o);}
+document.getElementById("sampleFile").addEventListener("change",e=>{
+  if(e.target.files[0])loadFile(e.target.files[0],c=>{
+    sampleImg=c;sampleView.width=c.width;sampleView.height=c.height;sctx.drawImage(c,0,0);
+  });
+});
+sampleView.addEventListener("pointerdown",e=>{
+  if(!sampleImg)return;
+  const rect=sampleView.getBoundingClientRect();
+  const x=Math.round((e.clientX-rect.left)/rect.width*sampleImg.width);
+  const y=Math.round((e.clientY-rect.top)/rect.height*sampleImg.height);
+  const data=sctx.getImageData(0,0,sampleImg.width,sampleImg.height).data;
+  const radius=Math.round(sampleImg.width/16);
+  pickedRgb=sampleCircle(data,sampleImg.width,sampleImg.height,x,y,radius);
+  sctx.drawImage(sampleImg,0,0);
+  sctx.beginPath();sctx.arc(x,y,radius,0,Math.PI*2);
+  sctx.lineWidth=4;sctx.strokeStyle="#ffeb3b";sctx.stroke();
+  if(pickedRgb)document.getElementById("pickedSwatch").style.background=
+    `rgb(${pickedRgb[0]},${pickedRgb[1]},${pickedRgb[2]})`;
+});
+document.getElementById("btnAddRef").addEventListener("click",()=>{
+  if(!pickedRgb){alert("先に写真のりんごをタップしてください。");return;}
+  refs[pickedClass.value].push(pickedRgb);saveRefs();renderRefs();analyze();
+});
+document.getElementById("btnResetRef").addEventListener("click",()=>{
+  refs=JSON.parse(JSON.stringify(DEFAULT_REFS));saveRefs();renderRefs();analyze();
+});
+function renderRefs(){
+  const el=document.getElementById("refList");el.innerHTML="";
+  for(const c of CLASSES){
+    const div=document.createElement("div");div.className="cls";
+    div.innerHTML=`<h3 style="color:${c.color}">${c.name}</h3>`;
+    const sw=document.createElement("div");sw.className="swatches";
+    (refs[c.id]||[]).forEach((rgb,i)=>{
+      const s=document.createElement("div");s.className="sw";
+      s.style.background=`rgb(${rgb[0]},${rgb[1]},${rgb[2]})`;
+      s.title=`RGB(${rgb.join(",")})`;
+      const x=document.createElement("span");x.textContent="×";
+      x.onclick=()=>{refs[c.id].splice(i,1);saveRefs();renderRefs();analyze();};
+      s.appendChild(x);sw.appendChild(s);
+    });
+    div.appendChild(sw);el.appendChild(div);
+  }
+}
+</script>
+</body>
+</html>
