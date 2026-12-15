@@ -31,6 +31,8 @@
   .sw span { position:absolute; top:-9px; right:-9px; background:#000; color:#fff; border:1px solid #888;
              border-radius:50%; width:22px; height:22px; font-size:14px; text-align:center; line-height:20px; }
   .hint { color:#bbb; font-size:14px; line-height:1.6; }
+  .verdict { font-size:28px; font-weight:bold; }
+  .chip { display:inline-block; width:24px; height:24px; border-radius:6px; border:2px solid #888; vertical-align:-4px; margin-right:8px; }
   #sampleStage { position:relative; width:100%; background:#000; touch-action:none; }
   #sampleStage canvas { width:100%; display:block; }
 </style>
@@ -48,6 +50,10 @@
     <canvas id="view"></canvas>
   </div>
   <div class="row">
+    <button class="act" id="btnModeTray">1段判定</button>
+    <button class="sub" id="btnModeSingle">1個判定</button>
+  </div>
+  <div class="row">
     <button class="act" id="btnCamera">カメラ</button>
     <button class="act" id="btnCapture" style="display:none">撮影</button>
     <label class="sub" style="padding:12px 16px;border-radius:10px;border:1px solid #555;background:#2c2c2c">
@@ -55,12 +61,12 @@
     </label>
   </div>
   <div class="row">
-    <label>縦 <input type="number" id="rows" value="4" min="1" max="10"></label>
-    <label>横 <input type="number" id="cols" value="4" min="1" max="10"></label>
+    <label id="rowsLabel">縦 <input type="number" id="rows" value="4" min="1" max="10"></label>
+    <label id="colsLabel">横 <input type="number" id="cols" value="4" min="1" max="10"></label>
     <label>円の大きさ</label>
     <input type="range" id="radiusScale" min="50" max="130" value="88">
   </div>
-  <div class="row">
+  <div class="row" id="trayModeRow">
     <label>判定方式</label>
     <select id="mode">
       <option value="both">基準＋バランス</option>
@@ -70,11 +76,17 @@
     <button class="sub" id="btnTrayBase">この段を基準にする</button>
     <button class="sub" id="btnTrayBaseClear" style="display:none">段の基準を解除</button>
   </div>
-  <div class="row">
+  <div class="row" id="trayBalRow">
     <label>バランス許容 ΔE <span id="balVal">12</span></label>
     <input type="range" id="balThresh" min="4" max="30" value="12">
   </div>
-  <p class="hint">四隅の丸を引っぱって、緩衝材の四隅に合わせてください。各りんごの中心も引っぱってずらせます。太い黄色の枠が「弾く」候補です。</p>
+  <p class="hint" id="judgeHint">四隅の丸を引っぱって、緩衝材の四隅に合わせてください。各りんごの中心も引っぱってずらせます。太い黄色の枠が「弾く」候補です。</p>
+  <div class="row" id="singleCalRow" style="display:none">
+    <label>正しい分類</label>
+    <select id="singleClass"></select>
+    <button class="sub" id="btnSingleAddRef">基準色に追加</button>
+    <span id="singleCalMsg" class="hint"></span>
+  </div>
   <div id="summary">写真を撮るか選んでください。</div>
 </div>
 
@@ -144,6 +156,15 @@ function classify(lab){
   return best;
 }
 
+function classifyAll(lab){
+  return CLASSES.map(c=>{
+    let d=Infinity;
+    for(const rgb of (refs[c.id]||[]))
+      d=Math.min(d,deltaE(lab,rgbToLab(rgb[0],rgb[1],rgb[2])));
+    return {cls:c,d};
+  }).sort((a,b)=>a.d-b.d);
+}
+
 // ---------- 状態 ----------
 const view=document.getElementById("view"), vctx=view.getContext("2d");
 const video=document.getElementById("video");
@@ -152,6 +173,9 @@ let corners=null;           // [[x,y]x4] 左上,右上,右下,左下 (画像座�
 let offsets={};             // "r,c" -> [dx,dy] 画像座標比
 let trayBaseLab=null;       // この段を基準にする場合のLab
 let results=[];
+let judgeMode="tray";       // "tray"（1段） or "single"（1個）
+let singleCenter=[0.5,0.5]; // 1個判定の中心（画像座標, 0-1）
+let singleClassTouched=false;
 
 function defaultCorners(){return [[0.06,0.06],[0.94,0.06],[0.94,0.94],[0.06,0.94]];}
 
@@ -193,6 +217,19 @@ function analyze(){
   const off=document.createElement("canvas");off.width=W;off.height=H;
   const octx=off.getContext("2d");octx.drawImage(img,0,0);
   const data=octx.getImageData(0,0,W,H).data;
+  if(judgeMode==="single"){
+    const scale=+document.getElementById("radiusScale").value/100;
+    const radius=Math.min(W,H)*0.34*scale;
+    const cx=singleCenter[0]*W, cy=singleCenter[1]*H;
+    const rgb=sampleCircle(data,W,H,Math.round(cx),Math.round(cy),Math.round(radius));
+    const lab=rgb?rgbToLab(rgb[0],rgb[1],rgb[2]):null;
+    const res={r:0,c:0,cx,cy,radius,rgb,lab,flag:false};
+    if(lab){
+      res.ranking=classifyAll(lab);
+      res.cls=res.ranking[0].cls;res.baseD=res.ranking[0].d;res.label=res.cls.name;
+    }else{res.label="判定不可";}
+    results=[res];draw();summarize();return;
+  }
   const rows=+document.getElementById("rows").value;
   const cols=+document.getElementById("cols").value;
   const scale=+document.getElementById("radiusScale").value/100;
@@ -247,12 +284,13 @@ function draw(){
     vctx.font=`bold ${fs}px sans-serif`;vctx.textAlign="center";
     vctx.lineWidth=4;vctx.strokeStyle="rgba(0,0,0,.75)";
     const txt=res.label||"";
-    vctx.strokeText(txt,res.cx,res.cy+res.radius+fs*0.9);
+    const ly=(judgeMode==="single")?res.cy:res.cy+res.radius+fs*0.9;
+    vctx.strokeText(txt,res.cx,ly);
     vctx.fillStyle=res.flag?"#ffeb3b":"#fff";
-    vctx.fillText(txt,res.cx,res.cy+res.radius+fs*0.9);
+    vctx.fillText(txt,res.cx,ly);
   }
   // 四隅ハンドル
-  for(const [x,y] of corners){
+  for(const [x,y] of (judgeMode==="single"?[]:corners)){ 
     vctx.beginPath();vctx.arc(x*img.width,y*img.height,Math.max(12,img.width/45),0,Math.PI*2);
     vctx.fillStyle="rgba(255,255,255,.85)";vctx.fill();
     vctx.lineWidth=lw;vctx.strokeStyle="#e33";vctx.stroke();
@@ -262,6 +300,21 @@ function draw(){
 function summarize(){
   const el=document.getElementById("summary");
   if(!results.length){el.textContent="写真を撮るか選んでください。";return;}
+  if(judgeMode==="single"){
+    const res=results[0];
+    if(!res.lab){
+      el.innerHTML="判定不可です。円の中心をりんごの色の濃い所へずらすか、円の大きさを変えてみてください。";
+      return;
+    }
+    if(!singleClassTouched)document.getElementById("singleClass").value=res.cls.id;
+    let html=`<span class="chip" style="background:rgb(${res.rgb.join(",")})"></span>`+
+             `<span class="verdict">${res.cls.name}</span><br>`;
+    html+="近い順: "+res.ranking.map(x=>`${x.cls.name} ΔE${isFinite(x.d)?x.d.toFixed(1):"—"}`).join(" / ")+"<br>";
+    if(res.ranking[1]&&res.ranking[1].d-res.ranking[0].d<3)
+      html+=`<span class="flag">「${res.ranking[1].cls.name}」とも近く、境界あたりです。</span><br>`;
+    html+='<span class="hint">判定が違う時は「正しい分類」を選んで基準色に追加すると、次からその色を覚えます。</span>';
+    el.innerHTML=html;return;
+  }
   const counts={};let flagged=[];
   for(const res of results){
     counts[res.label]=(counts[res.label]||0)+1;
@@ -277,6 +330,8 @@ function summarize(){
 // ---------- 画像の読み込み ----------
 function setImage(source){
   img=source;corners=defaultCorners();offsets={};trayBaseLab=null;
+  singleCenter=[0.5,0.5];singleClassTouched=false;
+  document.getElementById("singleCalMsg").textContent="";
   document.getElementById("btnTrayBaseClear").style.display="none";
   video.style.display="none";view.style.display="block";
   document.getElementById("btnCapture").style.display="none";
@@ -330,6 +385,10 @@ function stagePos(e){
 view.addEventListener("pointerdown",e=>{
   if(!img)return;
   const [x,y]=stagePos(e);
+  if(judgeMode==="single"){
+    singleCenter=[x,y];drag={type:"single"};
+    view.setPointerCapture(e.pointerId);analyze();return;
+  }
   let best=null,bd=0.09;
   corners.forEach((p,i)=>{const d=Math.hypot(p[0]-x,p[1]-y);if(d<bd){bd=d;best={type:"corner",i};}});
   if(!best){
@@ -344,7 +403,8 @@ view.addEventListener("pointerdown",e=>{
 view.addEventListener("pointermove",e=>{
   if(!drag||!img)return;
   const [x,y]=stagePos(e);
-  if(drag.type==="corner"){corners[drag.i]=[x,y];}
+  if(drag.type==="single"){singleCenter=[x,y];}
+  else if(drag.type==="corner"){corners[drag.i]=[x,y];}
   else{
     const rows=+document.getElementById("rows").value,cols=+document.getElementById("cols").value;
     const saved=offsets[drag.r+","+drag.c];delete offsets[drag.r+","+drag.c];
@@ -372,6 +432,42 @@ document.getElementById("btnTrayBase").addEventListener("click",()=>{
 });
 document.getElementById("btnTrayBaseClear").addEventListener("click",()=>{
   trayBaseLab=null;document.getElementById("btnTrayBaseClear").style.display="none";analyze();
+});
+
+// ---------- 1段 / 1個モード切替 ----------
+const singleClass=document.getElementById("singleClass");
+for(const c of CLASSES){const o=document.createElement("option");o.value=c.id;o.textContent=c.name;singleClass.appendChild(o);}
+singleClass.addEventListener("change",()=>singleClassTouched=true);
+function setJudgeMode(m){
+  judgeMode=m;singleClassTouched=false;
+  const single=(m==="single");
+  document.getElementById("btnModeTray").className=single?"sub":"act";
+  document.getElementById("btnModeSingle").className=single?"act":"sub";
+  document.getElementById("rowsLabel").style.display=single?"none":"";
+  document.getElementById("colsLabel").style.display=single?"none":"";
+  document.getElementById("trayModeRow").style.display=single?"none":"";
+  document.getElementById("trayBalRow").style.display=single?"none":"";
+  document.getElementById("singleCalRow").style.display=single?"":"none";
+  document.getElementById("judgeHint").textContent=single
+    ?"りんご1個を撮るか写真を選んで、りんごの中心をタップしてください。円は引っぱってずらせます。円の大きさはりんごに合わせてください。"
+    :"四隅の丸を引っぱって、緩衝材の四隅に合わせてください。各りんごの中心も引っぱってずらせます。太い黄色の枠が「弾く」候補です。";
+  analyze();
+}
+document.getElementById("btnModeTray").addEventListener("click",()=>setJudgeMode("tray"));
+document.getElementById("btnModeSingle").addEventListener("click",()=>setJudgeMode("single"));
+document.getElementById("btnSingleAddRef").addEventListener("click",()=>{
+  const res=results[0],msg=document.getElementById("singleCalMsg");
+  if(!res||!res.rgb){msg.textContent="先にりんごを判定してください。";return;}
+  const list=refs[singleClass.value];
+  if(list.some(rgb=>rgb.join(",")===res.rgb.join(","))){
+    msg.textContent="その色はもう基準に入っています。";return;
+  }
+  // 同じ色が別の分類に入っていたら、そちらからは外す（1つの色は1つの分類）
+  for(const c of CLASSES)if(c.id!==singleClass.value)
+    refs[c.id]=(refs[c.id]||[]).filter(rgb=>rgb.join(",")!==res.rgb.join(","));
+  list.push(res.rgb);saveRefs();singleClassTouched=false;
+  msg.textContent="基準色に追加しました。";
+  analyze();
 });
 
 // ---------- タブ ----------
